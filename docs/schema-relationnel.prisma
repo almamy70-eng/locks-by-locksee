@@ -1,0 +1,358 @@
+// =============================================================================
+// LES ROSES DU LAC — MODÈLE DE DONNÉES (PostgreSQL)
+// =============================================================================
+//
+// Ce schéma est la cible de production. L'application tourne aujourd'hui sur un
+// adaptateur fichier (src/server/db/store.ts) afin d'être fonctionnelle sans
+// installation de base de données, mais la couche applicative ne parle jamais
+// directement au stockage : elle passe par les repositories de
+// src/server/repositories.
+//
+// Migration vers PostgreSQL :
+//   1. renseigner DATABASE_URL
+//   2. npx prisma migrate dev --name init
+//   3. réécrire les repositories au-dessus du client Prisma — les signatures
+//      restent identiques, aucune page ni aucun composant n'est touché.
+//
+// Voir docs/DEPLOIEMENT.md.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// Utilisateurs et rôles (RBAC)
+// -----------------------------------------------------------------------------
+
+enum Role {
+  OWNER
+  STAFF
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  // Hachage argon2id ou bcrypt — jamais de mot de passe en clair.
+  passwordHash String
+  name         String
+  role         Role     @default(STAFF)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  auditLogs AuditLog[]
+}
+
+// -----------------------------------------------------------------------------
+// Catalogue
+// -----------------------------------------------------------------------------
+
+enum ActivityStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum PriceUnit {
+  PER_PERSON
+  PER_GROUP
+  PER_VEHICLE
+}
+
+model Activity {
+  id       String @id @default(cuid())
+  slug     String @unique
+  category String
+
+  durationMinutes           Int?
+  capacityPerSlot           Int  @default(1)
+  minParticipants           Int  @default(1)
+  maxParticipantsPerBooking Int  @default(10)
+
+  // Montant en FCFA (le XOF n'a pas de sous-unité). null = tarif non communiqué :
+  // le site affiche alors « Tarif communiqué à la confirmation ».
+  priceAmount Int?
+  priceUnit   PriceUnit @default(PER_PERSON)
+  priceNote   String?
+
+  status ActivityStatus @default(DRAFT)
+  order  Int            @default(0)
+
+  // Horaires de départ "HH:mm" et jours d'ouverture (0 = dimanche).
+  slotTimes    String[]
+  openWeekdays Int[]
+
+  images    ActivityImage[]
+  bookings  Booking[]
+  blocks    SlotBlock[]
+  capacity  CapacityOverride[]
+  reviews   Review[]
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  @@index([status, order])
+}
+
+enum MediaKind {
+  IMAGE
+  VIDEO
+}
+
+model ActivityImage {
+  id         String    @id @default(cuid())
+  activity   Activity  @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  activityId String
+  url        String
+  // Texte alternatif obligatoire : contrainte d'accessibilité, pas une option.
+  alt        String
+  kind       MediaKind @default(IMAGE)
+  isCover    Boolean   @default(false)
+  order      Int       @default(0)
+
+  @@index([activityId, order])
+}
+
+// -----------------------------------------------------------------------------
+// Disponibilités
+// -----------------------------------------------------------------------------
+
+// Fermeture ponctuelle. time = null bloque la journée entière.
+model SlotBlock {
+  id         String   @id @default(cuid())
+  activity   Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  activityId String
+  date       DateTime @db.Date
+  time       String?
+  reason     String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@unique([activityId, date, time])
+  @@index([activityId, date])
+}
+
+// Capacité dérogatoire sur un créneau précis.
+model CapacityOverride {
+  id         String   @id @default(cuid())
+  activity   Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  activityId String
+  date       DateTime @db.Date
+  time       String
+  capacity   Int
+
+  @@unique([activityId, date, time])
+  @@index([activityId, date])
+}
+
+// -----------------------------------------------------------------------------
+// Clients et réservations
+// -----------------------------------------------------------------------------
+
+model Customer {
+  id        String   @id @default(cuid())
+  firstName String
+  lastName  String
+  email     String
+  phone     String
+  country   String
+  locale    String   @default("fr")
+  createdAt DateTime @default(now())
+
+  bookings Booking[]
+
+  @@index([email])
+  @@index([phone])
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+enum BookingSource {
+  WEB
+  ADMIN
+}
+
+model Booking {
+  id        String @id @default(cuid())
+  // Référence lisible communiquée au client : LRDL-A7K3P9.
+  reference String @unique
+
+  activity   Activity @relation(fields: [activityId], references: [id])
+  activityId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  customerId String
+
+  date         DateTime      @db.Date
+  time         String
+  participants Int
+  notes        String?
+  status       BookingStatus @default(PENDING)
+  source       BookingSource @default(WEB)
+
+  // Jeton opaque servant l'URL /experience-feedback/:token.
+  feedbackToken String @unique
+
+  items         BookingItem[]
+  payments      Payment[]
+  notifications Notification[]
+  review        Review?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Requête la plus fréquente du produit : la charge d'un créneau.
+  @@index([activityId, date, time])
+  @@index([status, date])
+}
+
+// Options ajoutées à une réservation (photo, transfert…).
+model BookingItem {
+  id        String  @id @default(cuid())
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingId String
+  optionId  String
+  quantity  Int     @default(1)
+  unitPrice Int?
+
+  @@index([bookingId])
+}
+
+// -----------------------------------------------------------------------------
+// Paiements
+// -----------------------------------------------------------------------------
+
+// Wave et Orange Money sont encaissés par un même agrégateur (Unitech Pay).
+// Le moyen reste distingué ici : c'est ce que le client a choisi, et ce que le
+// propriétaire lit dans son journal. L'agrégateur, lui, peut changer.
+enum PaymentMethod {
+  ON_SITE
+  WAVE
+  ORANGE_MONEY
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  REFUNDED
+  FAILED
+}
+
+model Payment {
+  id                    String        @id @default(cuid())
+  booking               Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingId             String
+  method                PaymentMethod
+  status                PaymentStatus @default(UNPAID)
+  // Montant en FCFA. null tant que le tarif n'est pas configuré.
+  amount                Int?
+  currency              String        @default("XOF")
+  // Référence de la transaction chez le fournisseur. Seule clé commune avec le
+  // webhook : Wave génère la sienne et n'accepte pas la nôtre, sans elle un
+  // paiement confirmé serait impossible à rattacher à une réservation.
+  providerReference     String?
+  providerTransactionId String?
+  // Consignes de règlement renvoyées à la création (page de paiement, QR code,
+  // liens d'application) et charge utile du webhook : rapprochement et litiges.
+  providerPayload       Json?
+  // Fin de validité des consignes. Un QR Orange Money expire en 5 minutes.
+  expiresAt             DateTime?
+  // Horodatage de l'événement fournisseur ayant fixé le statut. Rend le
+  // traitement du webhook idempotent : un événement rejoué, ou arrivé après un
+  // plus récent, est ignoré au lieu d'écraser un paiement déjà réglé.
+  settledAt             DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  @@index([bookingId])
+  @@index([status])
+  // Recherche du webhook : une réservation, à partir d'une référence fournisseur.
+  @@index([providerReference])
+}
+
+// -----------------------------------------------------------------------------
+// Notifications
+// -----------------------------------------------------------------------------
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  LOG
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model Notification {
+  id        String              @id @default(cuid())
+  booking   Booking?            @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  bookingId String?
+  channel   NotificationChannel
+  template  String
+  recipient String
+  status    NotificationStatus  @default(QUEUED)
+  error     String?
+  payload   Json?
+  createdAt DateTime            @default(now())
+
+  @@index([bookingId])
+  @@index([status, createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// Avis
+// -----------------------------------------------------------------------------
+
+model Review {
+  id         String   @id @default(cuid())
+  // Un avis ne peut exister sans réservation : contrainte structurelle.
+  booking    Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingId  String   @unique
+  activity   Activity @relation(fields: [activityId], references: [id])
+  activityId String
+
+  rating           Int
+  comment          String  @default("")
+  authorFirstName  String
+  // Consentement du client à la publication.
+  consentToPublish Boolean @default(false)
+  // Publication effective, décidée par le propriétaire après modération.
+  published        Boolean @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@index([activityId, published])
+}
+
+// -----------------------------------------------------------------------------
+// Audit
+// -----------------------------------------------------------------------------
+
+model AuditLog {
+  id      String  @id @default(cuid())
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId  String?
+  actor   String
+  action  String
+  target  String
+  details Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action])
+}

@@ -1,0 +1,15 @@
+# Fins de ligne normalisées en LF dans le dépôt.
+# Sans cette règle, Windows réécrit chaque fichier en CRLF et Git signale des
+# modifications sur des fichiers que personne n'a touchés.
+* text=auto eol=lf
+
+# Binaires : jamais de conversion, sinon les fichiers sont corrompus.
+*.jpg   binary
+*.jpeg  binary
+*.png   binary
+*.webp  binary
+*.avif  binary
+*.woff2 binary
+*.mp4   binary
+*.mov   binary
+*.pdf   binary

@@ -1,0 +1,31 @@
+node_modules/
+.next/
+out/
+build/
+.DS_Store
+*.pem
+npm-debug.log*
+.env
+.env.local
+.env*.local
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+.data/
+
+# Vidéos déposées à la racine (enregistrements d'écran, rushes).
+# Elles n'appartiennent pas au code : l'historique Git est définitif, et
+# 100 Mo de vidéo y resteraient à jamais. Les vidéos du SITE vont dans
+# public/media/, qui reste versionné.
+/*.mp4
+/*.mov
+
+# Photos portant la marque d'autres opérateurs (SIJOMIRA DISCOVERY, YAYA QUAD).
+# Elles restent sur le disque pour arbitrage avec le client, mais ne sont ni
+# publiées sur le site, ni versionnées : sur un dépôt public, elles seraient
+# accessibles à tous, y compris aux concurrents concernés.
+public/media/_refusees/
+
+# Code source de l'ancien site Hostinger Horizons, fourni pour référence.
+# Il n'appartient pas à ce projet.
+/ancien version/

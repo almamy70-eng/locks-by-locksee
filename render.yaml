@@ -1,0 +1,195 @@
+# =============================================================================
+# RENDER — plan d'infrastructure
+# =============================================================================
+#
+# Ce fichier décrit l'hébergement complet. Dans Render :
+#   New > Blueprint > choisir ce dépôt. Tout est créé d'après ce fichier.
+#
+# Procédure détaillée, variables et bascule du domaine : docs/DEPLOIEMENT.md.
+#
+# Trois choix structurants, pour qu'ils ne soient pas redécouverts plus tard :
+#
+# 1. UN SEUL SERVEUR, AVEC DISQUE PERSISTANT.
+#    Les données vivent dans un fichier JSON (cf. src/server/db/store.ts). Le
+#    disque monté sur /var/data survit aux déploiements, contrairement au
+#    dossier du code qui est remplacé à chaque fois. Conséquence assumée : ce
+#    service ne peut pas être répliqué sur plusieurs instances — chacune aurait
+#    son propre fichier. Le jour où il le faut, c'est la bascule PostgreSQL
+#    décrite dans docs/DEPLOIEMENT.md, pas une augmentation du nombre d'instances.
+#
+# 2. UN DISQUE EXIGE UN PLAN PAYANT (« starter »).
+#    Le plan gratuit n'accepte aucun disque et met le service en veille : les
+#    réservations seraient perdues à chaque déploiement. Ce n'est pas une option
+#    pour un site qui encaisse des paiements.
+#
+# 3. `npm ci --include=dev` ET NON `npm ci`.
+#    Render fixe NODE_ENV=production pendant le build. Sans --include=dev, npm
+#    saute les devDependencies, donc TypeScript et Tailwind, et le build échoue
+#    sur un « Cannot find module 'typescript' » difficile à relier à sa cause.
+# =============================================================================
+
+services:
+  - type: web
+    name: les-roses-du-lac
+    runtime: node
+    # Francfort est la région la plus proche du Sénégal chez Render.
+    region: frankfurt
+    plan: starter
+    branch: main
+    autoDeploy: true
+
+    # NODE_OPTIONS redéfini pour le build SEULEMENT : le plafond de 320 Mo
+    # posé plus bas est fait pour le serveur (instance de 512 Mo), mais Render
+    # l'applique aussi au build. Le 13 novembre 2026, la vérification
+    # TypeScript de Next 16.4.6 l'a dépassé (« heap out of memory ») et le
+    # déploiement a échoué. Le build tourne sur une machine à part : 1,5 Go y
+    # est sans risque, et le serveur garde ses 320 Mo au démarrage.
+    buildCommand: npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=1536 npm run build
+    startCommand: npm run start
+
+    # « / » est réécrit en interne vers /fr et répond 200 (cf. src/proxy.ts).
+    # Volontairement pas /api/availability : cette route exige des paramètres,
+    # et un contrôle de santé qui échoue redémarre le service en boucle.
+    healthCheckPath: /
+
+    disk:
+      name: donnees
+      mountPath: /var/data
+      sizeGB: 1
+
+    envVars:
+      # ---------------------------------------------------------------------
+      # Emplacement des données — doit correspondre au mountPath ci-dessus.
+      # ---------------------------------------------------------------------
+      - key: DATA_DIR
+        value: /var/data
+
+      # ---------------------------------------------------------------------
+      # Mémoire (instance de 512 Mo, dépassée le 11 novembre 2026).
+      #
+      # MALLOC_ARENA_MAX : sous Linux, la glibc ouvre une zone mémoire par
+      # thread, et sharp (optimisation des photos) en utilise plusieurs. La
+      # mémoire se fragmente et n'est jamais rendue au système : elle monte
+      # par paliers jusqu'à la limite. Deux zones suffisent et stoppent la
+      # dérive ; c'est le réglage recommandé par la documentation de sharp.
+      #
+      # --max-old-space-size : le ramasse-miettes de Node se cale sur la
+      # mémoire de la machine hôte, pas sur celle du conteneur. Le plafonner à
+      # 320 Mo laisse de la place à sharp et au reste du processus.
+      # Ne vaut qu'au démarrage : buildCommand le remplace pour le build.
+      # ---------------------------------------------------------------------
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=320
+
+      # ---------------------------------------------------------------------
+      # URL publique.
+      #
+      # À renseigner dans le tableau de bord, pas ici : elle change une fois,
+      # au moment de la bascule du domaine. Pendant la recette, mettre l'URL
+      # fournie par Render (https://les-roses-du-lac.onrender.com) pour que les
+      # liens des e-mails fonctionnent ; robots.txt refuse l'indexation de
+      # cette adresse de lui-même (cf. src/app/robots.ts).
+      #
+      # Cette variable est incorporée au build : après l'avoir changée, il faut
+      # un NOUVEAU DÉPLOIEMENT pour qu'elle prenne effet.
+      # ---------------------------------------------------------------------
+      - key: NEXT_PUBLIC_SITE_URL
+        sync: false
+
+      # ---------------------------------------------------------------------
+      # Administration.
+      # ---------------------------------------------------------------------
+      # Clé de signature des sessions : aucune valeur humaine à retenir, Render
+      # la tire au hasard et ne la montre jamais. 32 caractères minimum exigés
+      # par src/server/auth.ts.
+      - key: AUTH_SECRET
+        generateValue: true
+
+      # Mot de passe du propriétaire (accès total, dont les tarifs).
+      # À saisir dans le tableau de bord et à transmettre par un canal sûr.
+      - key: ADMIN_PASSWORD
+        sync: false
+
+      # Mot de passe de l'équipe (réservations et calendrier seulement).
+      # Facultatif : laisser vide s'il n'y a qu'un administrateur.
+      - key: STAFF_PASSWORD
+        sync: false
+
+      # ---------------------------------------------------------------------
+      # Paiement en ligne — Wave et Orange Money via Unitech Pay.
+      #
+      # LAISSER VIDE AU PREMIER DÉPLOIEMENT. Ce n'est pas une précaution de
+      # principe : la clé seule suffit à proposer Wave et Orange Money aux
+      # visiteurs, alors que seul le webhook signé fait passer un paiement à
+      # « réglé ». Renseignée avant l'abonnement au webhook, un vrai client
+      # peut payer et rester indéfiniment « en attente », argent encaissé et
+      # réservation jamais confirmée. Vide, les deux options s'affichent
+      # « Bientôt disponible », sont refusées côté serveur, et le paiement sur
+      # place fonctionne.
+      #
+      # Ordre à respecter : déployer sans la clé, abonner le site au webhook
+      # (`npm run pay:webhook`, depuis le poste de développement), puis seulement
+      # poser la clé ici. Voir docs/DEPLOIEMENT.md § 4 et docs/PAIEMENTS.md.
+      # ---------------------------------------------------------------------
+      - key: UNITECH_PAY_API_KEY
+        sync: false
+
+      # ---------------------------------------------------------------------
+      # Notifications. Un canal non configuré est ignoré proprement : une
+      # notification manquante n'annule jamais une réservation enregistrée.
+      # ---------------------------------------------------------------------
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_REPLY_TO
+        sync: false
+
+      # ---------------------------------------------------------------------
+      # Mesure d'audience. Vide = aucun script de mesure chargé.
+      # ---------------------------------------------------------------------
+      - key: NEXT_PUBLIC_GA_MEASUREMENT_ID
+        sync: false
+
+      # ---------------------------------------------------------------------
+      # Secret de la tâche planifiée ci-dessous. Tiré au hasard par Render et
+      # lu par la tâche via fromService : les deux ne peuvent pas diverger.
+      # Sans lui, /api/cron/feedback répond 401 et aucun avis n'est demandé.
+      # ---------------------------------------------------------------------
+      - key: CRON_SECRET
+        generateValue: true
+
+  # ===========================================================================
+  # TÂCHE PLANIFIÉE — demande d'avis après la sortie
+  #
+  # Une fois par heure. La route est idempotente : elle peut se rejouer sans
+  # renvoyer deux fois le même message, et plafonne ses envois (cf. le
+  # commentaire en tête de src/app/api/cron/feedback/route.ts).
+  #
+  # Pas de build : la tâche ne fait qu'appeler une URL. Facturée à la seconde
+  # d'exécution — quelques centimes par mois. Supprimer ce bloc si la boucle
+  # d'avis n'est pas souhaitée : le reste du site n'en dépend pas.
+  # ===========================================================================
+  - type: cron
+    name: les-roses-du-lac-avis
+    runtime: node
+    region: frankfurt
+    plan: starter
+    branch: main
+    schedule: "0 * * * *"
+    buildCommand: 'echo "Aucun build necessaire : cette tache appelle une URL."'
+    startCommand: >-
+      curl -fsS --max-time 60
+      -H "Authorization: Bearer $CRON_SECRET"
+      "$SITE_URL/api/cron/feedback"
+    envVars:
+      # Même URL que NEXT_PUBLIC_SITE_URL du service web, sans barre finale.
+      - key: SITE_URL
+        sync: false
+      - key: CRON_SECRET
+        fromService:
+          type: web
+          name: les-roses-du-lac
+          envVarKey: CRON_SECRET

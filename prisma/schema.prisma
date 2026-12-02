@@ -1,0 +1,33 @@
+// =============================================================================
+// LOCKS BY LOCKSEE — PostgreSQL (production : Vercel + Neon)
+// =============================================================================
+//
+// Une seule table : tout le document de l'application (rendez-vous, avis,
+// blocages, réglages…) dans une ligne JSONB, verrouillée à chaque écriture.
+// Pourquoi : src/server/db/postgres.ts. Sans DATABASE_URL (développement),
+// l'application utilise le fichier .data/db.json.
+//
+// Le schéma relationnel complet, prévu si un jour le volume l'exige :
+// docs/schema-relationnel.prisma.
+//
+// Déploiement : `prisma migrate deploy` (script vercel-build).
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  // Neon : URL « pooled » pour l'application, directe pour les migrations.
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+model Store {
+  id        Int      @id
+  /// Incrémentée à chaque écriture : les lectures ne retransfèrent le document que s'il a changé.
+  version   Int      @default(0)
+  data      Json
+  updatedAt DateTime @updatedAt
+}
