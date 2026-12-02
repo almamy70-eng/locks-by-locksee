@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "postinstall": "prisma generate",
-    "vercel-build": "prisma generate && prisma migrate deploy && next build",
+    "vercel-build": "prisma generate && npm run db:migrate && next build",
     "db:import": "node scripts/db-import.mjs",
     "start": "next start",
     "lint": "eslint",
@@ -18,7 +18,8 @@
     "terms:doc": "node scripts/terms-doc.mjs",
     "pay:balance": "node scripts/unitech-pay.mjs balance",
     "pay:webhook": "node scripts/unitech-pay.mjs webhook",
-    "totp:new": "node scripts/totp-new.mjs"
+    "totp:new": "node scripts/totp-new.mjs",
+    "db:migrate": "node scripts/db-migrate.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",
