@@ -64,4 +64,4 @@ Vérifié le 30/11/2026 : `npm run typecheck`, `npm run lint`, `npm test`
   - PostgreSQL : **code prêt, pas encore testé sur une vraie base** (02/12/2026). Avec `DATABASE_URL` (+ `DATABASE_URL_UNPOOLED`), le document de l'application est rangé dans une ligne JSONB verrouillée à chaque écriture (`src/server/db/postgres.ts`, table `Store`, migration `prisma/migrations/0001_init`). Sans, le fichier `.data/db.json` reste utilisé en local. `npm run db:import` copie la démo locale vers la base. Ancien schéma relationnel : `docs/schema-relationnel.prisma`.
   - Reste : tester sur la base Neon, `vercel.json` (tâche planifiée quotidienne), `CRON_SECRET`, double authentification admin, procédure dans `docs/DEPLOIEMENT.md`.
   - Limitation de débit en mémoire : par instance sur Vercel (moins stricte), acceptable au début.
-- Premier commit fait le 02/12/2026 (local, branche main). Pas encore de dépôt distant.
+- Code sur GitHub (dépôt privé) : https://github.com/leaderbusiness221-art/locks-by-locksee, branche main.
